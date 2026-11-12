@@ -1,0 +1,21 @@
+#!/bin/bash --login
+#SBATCH -p gpuL               # v100 GPUs
+#SBATCH -G 1                  # 1 GPU
+#SBATCH -t 1-0                # Wallclock limit (1-0 is 1 day, 4-0 is the max permitted)
+#SBATCH -n 1                  # One Slurm task
+#SBATCH -c 8                  # 8 CPU cores available to the host code.
+                              # Can use up to 12 CPUs with an A100 GPU.
+                              # Can use up to 12 CPUs with an L40s GPU.
+#SBATCH --mem=64G             # Host RAM: the full train parquet is loaded into memory on construction
+#SBATCH -J classification         # Job name
+#SBATCH -o classification_%j.out  # Stdout/stderr log, %j = job ID
+
+# Latest version of CUDA
+module purge
+module load libs/cuda
+
+echo "Job is using $SLURM_GPUS GPU(s) with ID(s) $CUDA_VISIBLE_DEVICES and $SLURM_CPUS_PER_TASK CPU core(s)"
+
+cd /mnt/iusers01/fse-ugpgt01/phy01/q44882cb/HepSetReg
+
+uv run python -m run_classification --train --config configs/run_classification.yaml

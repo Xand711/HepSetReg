@@ -53,6 +53,45 @@ class EventRegressor(nn.Module):
         pooled = self.backbone(batch)
         return self.head(pooled)
 
+class ClassifierHead(nn.Module):
+
+    def __init__(
+        self,
+        d_model,
+        output_dim,
+        n_layers=3,
+        start_neurons=128,
+        dropout=0.05,
+        min_neurons=8,
+    ):
+        super().__init__()
+        layers = []
+        prev_dim = d_model
+        for i in range(n_layers):
+            hidden_dim = max(start_neurons // (2**i), min_neurons)
+            layers += [nn.Linear(prev_dim, hidden_dim), nn.GELU(), nn.Dropout(dropout)]
+            prev_dim = hidden_dim
+        layers.append(nn.Linear(prev_dim, output_dim))
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, x):
+        return self.net(x)
+
+
+class EventClassifier(nn.Module):
+    """Wires a TransformerBackbone + ClassifierHead together.
+
+    `forward(batch)` takes the exact dict produced by
+    `EventDataset5.collate_fn` and returns (B, output_dim) catagory logits.
+    """
+    def __init__(self, backbone, head):
+        super().__init__()
+        self.backbone = backbone
+        self.head = head
+
+    def forward(self, batch):
+        pooled = self.backbone(batch)
+        return self.head(pooled)
 
 class SetEventRegressor(nn.Module):
     """Wires a TransformerBackbone(_CLS) + CrossAttentionDecoder + RegressionHead
