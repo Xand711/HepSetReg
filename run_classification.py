@@ -26,12 +26,18 @@ def discretise_target(config, target, edges = None):
     return_edges = False
 
     if edges is None:
+        max_val = config.get("max_target")
+        if max_val is not None and max_val != -1:
+            beneath_max = (target <= max_val)
+        else:
+            beneath_max = np.ones_like(target, dtype=bool) # No filtering
+
         if config["percentile"] == True:
             percentiles = np.linspace(0, 100, config["bins"] + 1)
-            edges = np.percentile(target, percentiles)
+            edges = np.percentile(target[beneath_max], percentiles)
         else:
-            edges = np.histogram_bin_edges(target, bins=config["bins"])
-
+            edges = np.histogram_bin_edges(target[beneath_max], bins=config["bins"])
+        
         return_edges = True
 
     if len(np.unique(edges)) != len(edges):
@@ -244,24 +250,48 @@ def train(config):
     target_bins_total = np.concatenate(target_bins_total)
     pred_centres_total = np.vstack(pred_centres_total)
     target_centres_total = np.vstack(target_centres_total)
-    '''
+    
+    from scipy.special import rel_entr
     from sklearn.metrics import precision_score, recall_score, f1_score
+    from scipy.stats import wasserstein_distance
+
+    WD = wasserstein_distance(target_centres_total.flatten(), pred_centres_total.flatten())
+
+    epsilon = 1e-7
+
+    p_counts, _ = np.histogram(pred_centres_total, bins=target_edges)
+    q_counts, _ = np.histogram(target_centres_total, bins=target_edges)
+
+    P = (p_counts + epsilon) / (np.sum(p_counts) + epsilon)
+    Q = (q_counts + epsilon) /( np.sum(q_counts) + epsilon)
+
+    # Calculate KLD
+    KLD = np.sum(rel_entr(P, Q))
+    
     macro_precision = precision_score(target_bins_total, pred_bins_total, average='macro', zero_division=0)
     macro_recall = recall_score(target_bins_total, pred_bins_total, average='macro', zero_division=0)
     macro_f1 = f1_score(target_bins_total, pred_bins_total, average='macro', zero_division=0)
-    '''
+
+    print(f"Macro Precision: {macro_precision:.4f}")
+    print(f"Macro Recall: {macro_recall:.4f}")
+    print(f"Macro F1: {macro_f1:.4f}")
+    print(f"KL Divergence: {KLD:.4f}")
+    print(f"Wasserstein Distance: {WD:.4f}")
+
     plt.figure(figsize=(6.4, 4.8), dpi=100.0)
     plt.hist(target_centres_total, bins=target_edges, color='red', histtype='step', label='True')
     plt.hist(pred_centres_total, bins=target_edges, color='blue', histtype='step', label='Predicted')
     plt.xlabel("ttbar mass (GeV)")
     plt.ylabel("Number of Events")
-    plt.title("Predicted Mass Distribution")
+    plt.title(f"Predicted Mass Distribution\n{config["bins"]} bins")
+    
     plt.text(0.98, 0.98,
-    f"Macro Precision: {macro_precision:.4f}\nMacro Recall: {macro_recall:.4f}\nMacro F1 Score: {macro_f1:.4f}",
+    f"Macro Precision: {macro_precision:.4f}\nMacro Recall: {macro_recall:.4f}\nMacro F1 Score: {macro_f1:.4f}\nKL Divergence: {KLD:.4f}\nWasserstein Distance: {WD:.4f}",
         transform=plt.gca().transAxes,
         horizontalalignment='right',
         verticalalignment='top'
     )
+    
     plt.legend()
     plt.savefig(f"plots/class_hist_{save_suffix}.png")
     plt.close()

@@ -8,13 +8,14 @@ features:
   target: [ttbar_mass]
 
 train:
-  save_suffix: non_percentile_hard_target
+  save_suffix: non_percentile_soft_target
   # data -- setup_bsc downloads these, so training runs out of the box.
   train_path: datasets/ttbar-2L_train_051026.parquet
   val_path: datasets/ttbar-2L_val_051026.parquet
   test_path: datasets/ttbar-2L_test_051026.parquet
-  batch_size: 10000
-  bins: 500
+  batch_size: 5000
+  bins: 80
+  max_target: 1200 # GeV (Set -1 for no limit) 
   # model architecture
   d_model: 64
   nhead: 8
@@ -24,7 +25,7 @@ train:
   learning_rate: 1.0e-4
   lr_patience: 5
   early_stop_patience: 10
-  target_deviation: 15
+  target_deviation: 5
   percentile: False
   soft_targeting: False
   # shape-matching term: null (plain regression), emd, mmd, kl, mmd_joint or sliced_emd
