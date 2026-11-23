@@ -63,13 +63,14 @@ def get_gaussian_soft_targets(target_bins, config):
     return soft_targets / soft_targets.sum(dim=-1, keepdim=True)
 
 class loss_calc:
-    def __init__(self, config):
+    def __init__(self, config, edges):
         self.config = config
+        self.edges = edges
 
         if config["soft_targeting"] == True:
             self.method = soft_targeting(self.config)
         else:
-            self.method = hard_targeting(self.config)
+            self.method = hard_targeting(self.config, edges)
 
     def __call__(self,pred,target):
         return self.method(pred,target)
@@ -87,12 +88,35 @@ class soft_targeting:
         return self.loss(log_pred,soft_targets)
 
 class hard_targeting:
-    def __init__(self,config):
+    def __init__(self,config,edges):
         self.config = config
-        self.loss = nn.CrossEntropyLoss()
+        self.edges = edges
+        if config["loss"] == "CEL":
+            self.loss = nn.CrossEntropyLoss()
+        elif config["loss"] == "OLL":
+            self.loss = OrdinalLogLoss(self.edges).to(device)
     
     def __call__(self,pred,target):
         return self.loss(pred,target)
+
+class OrdinalLogLoss(nn.Module):
+    def __init__(self, edges, alpha: float = 1.0, sigma: float = 1e-7):
+        super().__init__()
+        bin_centers = 0.5 * (edges[:-1] + edges[1:])
+        self.classes = torch.as_tensor(bin_centers)
+        self.sigma = sigma
+
+        dist_matrix = torch.abs(self.classes.unsqueeze(1) - self.classes.unsqueeze(0)) ** alpha
+        self.register_buffer("dist_matrix", dist_matrix)
+
+    def forward(self, logits, target):
+        probs = F.softmax(logits)
+        one_minus_prob = torch.clamp(1.0 - probs, min=self.sigma)
+
+        weights = self.dist_matrix[target]
+
+        loss = -torch.sum(torch.log(one_minus_prob) * weights, dim=-1)
+        return loss.mean()
 
 def train(config):
     from torch.utils.data import DataLoader
@@ -152,7 +176,7 @@ def train(config):
     head = ClassifierHead(d_model=64, output_dim=config["bins"])
     model = EventClassifier(backbone, head).to(device)  # batch is already on `device` (dataset.to() above)
 
-    loss_method = loss_calc(config)
+    loss_method = loss_calc(config,target_edges)
 
     learning_rate = config["learning_rate"]
     optimiser = torch.optim.AdamW(model.parameters(), lr=learning_rate) # Use the WAdam optimiser
@@ -250,7 +274,7 @@ def train(config):
     target_bins_total = np.concatenate(target_bins_total)
     pred_centres_total = np.vstack(pred_centres_total)
     target_centres_total = np.vstack(target_centres_total)
-    
+
     from scipy.special import rel_entr
     from sklearn.metrics import precision_score, recall_score, f1_score
     from scipy.stats import wasserstein_distance
@@ -281,9 +305,10 @@ def train(config):
     plt.figure(figsize=(6.4, 4.8), dpi=100.0)
     plt.hist(target_centres_total, bins=target_edges, color='red', histtype='step', label='True')
     plt.hist(pred_centres_total, bins=target_edges, color='blue', histtype='step', label='Predicted')
-    plt.xlabel("ttbar mass (GeV)")
+    plt.hist(test_target_arr[test_mask], bins=config['bins'], color='green', histtype='step', label='Rebinned Truth', alpha = 0.7)
+    plt.xlabel("TTbar Mass")
     plt.ylabel("Number of Events")
-    plt.title(f"Predicted Mass Distribution\n{config["bins"]} bins")
+    plt.title(f"Predicted Mass\n{config["bins"]} bins")
     
     plt.text(0.98, 0.98,
     f"Macro Precision: {macro_precision:.4f}\nMacro Recall: {macro_recall:.4f}\nMacro F1 Score: {macro_f1:.4f}\nKL Divergence: {KLD:.4f}\nWasserstein Distance: {WD:.4f}",
