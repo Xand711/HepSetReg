@@ -95,6 +95,8 @@ class hard_targeting:
             self.loss = nn.CrossEntropyLoss()
         elif config["loss"] == "OLL":
             self.loss = OrdinalLogLoss(self.edges).to(device)
+        else:
+            print("ERROR: No hard loss method selected")
     
     def __call__(self,pred,target):
         return self.loss(pred,target)
@@ -110,7 +112,7 @@ class OrdinalLogLoss(nn.Module):
         self.register_buffer("dist_matrix", dist_matrix)
 
     def forward(self, logits, target):
-        probs = F.softmax(logits)
+        probs = F.softmax(logits, dim=-1)
         one_minus_prob = torch.clamp(1.0 - probs, min=self.sigma)
 
         weights = self.dist_matrix[target]
@@ -230,7 +232,7 @@ def train(config):
         if (epoch + 1) % 10 == 0: # If epoch number + 1 is divisible by 10, print ... Training
             print(f"Epoch {epoch+1}/{N_epochs} | Epoch Time: {epoch_time:.2f}s | Total Time: {np.sum(times):.2f}s | Epoch val loss: {val_loss:.4f} | Val loss improvement: {val_losses[epoch-1] - val_loss}")
 
-        early_stopping(val_loss)
+        early_stopping(val_losses[-1])
         if early_stopping.early_stop:
             print("Early stopping triggered.")
             print(f'Final Epoch before early stop [{epoch+1}/{N_epochs}], Training Loss: {train_loss:.4f}, Validation Loss: {val_loss:.4f}')

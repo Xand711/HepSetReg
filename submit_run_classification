@@ -10,6 +10,18 @@
 #SBATCH -J classification         # Job name
 #SBATCH -o classification_%j.out  # Stdout/stderr log, %j = job ID
 
+echo "# ---------- BATCH RECIEPT ---------- #"
+echo "Job ID: $SLURM_JOB_ID"
+echo "Job Name: $SLURM_JOB_NAME"
+echo "Submit Time: $(date)"
+echo "Node: $(hostname)"
+echo "User: $USER"
+echo "Partition: $SLURM_JOB_PARTITION"
+echo "GPUs: $SLURM_GPUS"
+echo "Working Directory: $(pwd)"
+echo "# ----------------------------------- #"
+echo ""
+
 # Latest version of CUDA
 module purge
 module load libs/cuda
