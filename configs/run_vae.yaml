@@ -1,0 +1,43 @@
+# Config for: python -m hepsetreg.runs.run_regression --train|--predict --config configs/run_regression.yaml
+
+# field names as they appear in the parquet file -- shared by train and predict
+features:
+  global: [global_njet, global_nelectron, global_nmuon, global_nbtagged, global_met_met, global_met_phi]
+  jet: [jet_pt, jet_eta, jet_phi, jet_e, jet_m, jet_px, jet_py, jet_pz, jet_bTag]
+  lepton: [pt, eta, phi, e, m, px, py, pz, charge, is_electron]
+  target: [ttbar_DR,top_px,top_py,top_pz,top_E,antitop_px,antitop_py,antitop_pz,antitop_E,cos_K_plus,cos_K_minus,cos_N_plus,cos_N_minus,cos_R_plus,cos_R_minus,cos_phi,cos_han,cos_theta_star]
+  #available fields: ['ttbar_mass', 'ttbar_pt', 'ttbar_DR', 'top_px', 'top_py', 'top_pz', 'top_E', 'antitop_px', 
+  #'antitop_py', 'antitop_pz', 'antitop_E', 'cos_K_plus', 'cos_K_minus', 'cos_N_plus', 'cos_N_minus', 
+  #'cos_R_plus', 'cos_R_minus', 'cos_phi', 'cos_han', 'cos_theta_star']
+
+train:
+  # data -- setup_bsc downloads these, so training runs out of the box.
+  train_path: datasets/ttbar-2L_train_051026.parquet
+  val_path: datasets/ttbar-2L_val_051026.parquet
+  test_path: datasets/ttbar-2L_test_051026.parquet
+  batch_size: 512
+  # model architecture
+  latent_dim: 8
+  hidden_layers: 3
+  start_neurons: 128
+  # training
+  max_epochs: 1000
+  learning_rate: 1.0e-3
+  lr_patience: 5
+  early_stop_patience: 10
+  # shape-matching term: null (plain regression), emd, mmd, kl, mmd_joint or sliced_emd
+  shape_metric: emd
+  shape_weight: 0.1
+  accelerator: gpu
+  compile_model: true
+
+predict:
+  # fill in the actual run's version_N and checkpoint filename
+  # (Lightning names it epoch=X-step=Y.ckpt by default)
+  checkpoint: tb_logs/event_regression/version_7/checkpoints/epoch=118-step=136374.ckpt
+  stats: tb_logs/event_regression/version_7/stats.pt
+  data_path: datasets/ttbar-2L_test_051026.parquet
+  batch_size: 4096
+  accelerator: gpu
+  output: ttbar-2L-inference_191026.parquet
+  shape_metric: null  # which distance to report on the test set (null to skip)
