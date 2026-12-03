@@ -11,7 +11,7 @@ import logging
 import time
 import matplotlib.pyplot as plt
 
-from vq_vae import AutoEncoder, mlp
+from vq_vae import VQ_AutoEndcoder, VectorQuantiser
 from hepsetreg.config import load_config
 from run_classification import EarlyStopping, plot_loss
 
@@ -24,7 +24,7 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 def train(config):    
 
     features = config["features"]
-    N_EVENTS = 10_000  
+
 
     # |------------------------------------Create training loader------------------------------------|
 
@@ -32,7 +32,7 @@ def train(config):
 
     '''
     dataset = EventDataset(
-        (global_arr[:N_EVENTS], jet_arr[:N_EVENTS], lepton_arr[:N_EVENTS], target_arr[:N_EVENTS]),
+        (global_arr, jet_arr, lepton_arr, target_arr),
         features=features, keep_unscaled_data=True,
     ).to(device)
 
@@ -43,7 +43,7 @@ def train(config):
     val_global_arr, val_jet_arr, val_lepton_arr, val_target_arr = load_arrays(config["val_path"], features)
     '''
     dataset = EventDataset(
-        (val_global_arr[:N_EVENTS], val_jet_arr[:N_EVENTS], val_lepton_arr[:N_EVENTS], val_target_arr[:N_EVENTS]),
+        (val_global_arr, val_jet_arr, val_lepton_arr, val_target_arr),
         features=features, keep_unscaled_data=True,
     ).to(device)
 
@@ -54,26 +54,25 @@ def train(config):
     test_global_arr, test_jet_arr, test_lepton_arr, test_target_arr = load_arrays(config["test_path"], features)
     '''
     dataset = EventDataset(
-        (test_global_arr[:N_EVENTS], test_jet_arr[:N_EVENTS], test_lepton_arr[:N_EVENTS], test_target_arr[:N_EVENTS]),
+        (test_global_arr, test_jet_arr, test_lepton_arr, test_target_arr),
         features=features, keep_unscaled_data=True,
     ).to(device)
     
     test_loader = DataLoader(dataset, batch_size=config["batch_size"], shuffle=False, collate_fn=_identity_collate)
     '''
-    test_target_arr = test_target_arr[:N_EVENTS]
 
     scaler_Y = StandardScaler()
-    train_y_scaled = torch.as_tensor(scaler_Y.fit_transform(target_arr[:N_EVENTS]),dtype=torch.float32).to(device)
-    val_y_scaled = torch.as_tensor(scaler_Y.transform(val_target_arr[:N_EVENTS]),dtype=torch.float32).to(device)
+    train_y_scaled = torch.as_tensor(scaler_Y.fit_transform(target_arr),dtype=torch.float32).to(device)
+    val_y_scaled = torch.as_tensor(scaler_Y.transform(val_target_arr),dtype=torch.float32).to(device)
     test_y_scaled = torch.as_tensor(scaler_Y.transform(test_target_arr),dtype=torch.float32).to(device)
 
     train_loader = DataLoader(train_y_scaled,batch_size=config["batch_size"], shuffle=True)
     val_loader = DataLoader(val_y_scaled,batch_size=config["batch_size"], shuffle=False)
 
-    model = AutoEncoder(
+    model = VQ_AutoEndcoder(
         len(features["target"]), config["latent_dim"],
-        len(features["target"]), config['hidden_layers'], 
-        config['start_neurons']).to(device)
+        len(features["target"]), config["hidden_layers"], 
+        config["start_neurons"], config["n_codes"], config["codebook_commitment"]).to(device)
 
     mse_loss = nn.MSELoss()
 
@@ -101,23 +100,27 @@ def train(config):
         epoch_train_loss = 0.0
         
         for batch in train_loader:
-            reco, z = model(batch)
-            train_loss = mse_loss(reco, batch)
+            reco, idx, vq_loss = model(batch)
+            reco_loss = mse_loss(reco, batch)
+
+            total_loss = reco_loss + vq_loss
 
             optimiser.zero_grad()
-            train_loss.backward()
+            total_loss.backward()
             optimiser.step()
-            epoch_train_loss += train_loss.item()
+            
+            epoch_train_loss += total_loss.item()
+            
         losses.append(epoch_train_loss / len(train_loader))
 
         model.eval()
         epoch_val_loss = 0.0
         with torch.no_grad():
             for batch in val_loader:
-                reco, z = model(batch)
-                val_loss = mse_loss(reco,batch)
+                reco, idx, vq_loss = model(batch)
+                reco_loss = mse_loss(reco,batch)
 
-                epoch_val_loss += val_loss.item()
+                epoch_val_loss += reco_loss.item() + vq_loss
             
         val_losses.append(epoch_val_loss / len(val_loader))
 
@@ -132,7 +135,7 @@ def train(config):
         early_stopping(val_losses[-1])
         if early_stopping.early_stop:
             print("Early stopping triggered.")
-            print(f'Final Epoch before early stop [{epoch+1}/{N_epochs}], Training Loss: {train_loss:.4f}, Validation Loss: {val_losses[-1]:.4f}')
+            print(f'Final Epoch before early stop [{epoch+1}/{N_epochs}], Training Loss: {losses[-1]:.4f}, Validation Loss: {val_losses[-1]:.4f}')
             break
 
     plot_loss(losses,val_losses,"vae")
@@ -143,7 +146,7 @@ def train(config):
 
     model.eval()
     with torch.no_grad():
-        reco, _ = model(test_y_scaled.to(device))
+        reco, _, _ = model(test_y_scaled.to(device))
     pred_all = scaler_Y.inverse_transform(reco.detach().cpu().numpy())
     true_all = np.asarray(test_target_arr)
     
@@ -157,6 +160,9 @@ def train(config):
             r, kind = pred - true, "diff"
             norm = iqr(r) / true.std()         
         print(f"{name:<16}{kind:<7}{np.median(r):>10.4f}{iqr(r):>10.4f}{norm:>10.4f}")
+    
+    print("AE test MSE:", torch.mean((reco - test_y_scaled) ** 2).item())
+    print("AE per-target MSE:", np.round(((reco - test_y_scaled) ** 2).mean(0).cpu().numpy(), 3))
 
     train_y_scaled = train_y_scaled.detach().cpu().numpy()
     val_y_scaled = val_y_scaled.detach().cpu().numpy()
@@ -166,7 +172,31 @@ def train(config):
     print("cumulative explained variance:", np.round(np.cumsum(pca.explained_variance_ratio_), 3))
     pca_reco = pca.inverse_transform(pca.transform(val_y_scaled))
     print("PCA val MSE:", np.mean((pca_reco - val_y_scaled) ** 2))
-        
+
+    fig, axes = plt.subplots(2,4, figsize=(20, 10))
+    
+    from sklearn.metrics import r2_score
+
+    for i, ax in enumerate(axes.flatten()):
+        ax.scatter(true_all[:,i], pred_all[:,i], alpha=0.1, s=1, color='blue')
+
+        # Perfect prediction line
+        min_val = min(true_all[:,i].min(), pred_all[:,i].min())
+        max_val = max(true_all[:,i].max(), pred_all[:,i].max())
+
+        # R² for this dimension
+        r2 = r2_score(true_all[:, i], pred_all[:, i])
+        ax.plot([min_val, max_val], [min_val, max_val], 'r--', linewidth=2, label='Perfect Reconstruction')
+
+        ax.set_xlabel('True')
+        ax.set_ylabel('Predicted')
+        ax.set_title(f'{target_names[i]}\nR² = {r2:.4f}')
+        ax.grid(True, alpha=0.3)
+    
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(f"plots/per_dimension_scatter_plot.png")
+    plt.show()
 
 if __name__ == "__main__":
     if "--train" in sys.argv:

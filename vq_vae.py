@@ -2,18 +2,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-class mlp(nn.Module):
-    def __init__(self, in_dim, hidden_dim, out_dim):
-        super().__init__()
-
-        self.lin1 = nn.Linear(in_dim, hidden_dim)
-        self.gelu = nn.GELU()
-        self.lin2 = nn.Linear(hidden_dim, out_dim)
-
-    def forward(self, x):
-        x = self.gelu(self.lin1(x))
-        return self.lin2(x)
-
 def build_mlp(in_dim, out_dim, hidden_layers, start_neurons, widen=False):
     layers = []
     prev_dim = in_dim
@@ -37,10 +25,51 @@ class AutoEncoder(nn.Module):
         super().__init__()
 
         self.encoder = build_mlp(in_dim, latent_dim, hidden_layers, start_neurons)
-        self.decoder = build_mlp(latent_dim, out_dim, hidden_layers, start_neurons, scale_up_neurons=True)
+        self.decoder = build_mlp(latent_dim, out_dim, hidden_layers, start_neurons, widen=True)
 
     def forward(self, x):
         z = self.encoder(x)
         reco = self.decoder(z)
         return reco, z
 
+class VectorQuantiser(nn.Module):
+    def __init__(self, n_codes, latent_dim, beta):
+        super().__init__()
+        self.n_codes = n_codes
+        self.latent_dim = latent_dim
+        self.beta = beta
+
+        self.codebook = nn.Embedding(self.n_codes,self.latent_dim)
+        self.codebook.weight.data.uniform_(-1.0 / self.n_codes, 1.0 / self.n_codes)
+
+    def forward(self, z):
+        # Find the nearest
+        dist_matrix = torch.cdist(z, self.codebook.weight)
+        nearest_idx = torch.argmin(dist_matrix, dim=1)
+
+        # Closest codebook entry lookup
+        z_q = self.codebook(nearest_idx)
+
+        # Compute vq loss
+        codebook_loss = F.mse_loss(z_q,z.detach())
+        commitment_loss = self.beta * F.mse_loss(z,z_q.detach())
+        vq_loss = codebook_loss + commitment_loss
+        
+        # Straight through estimation
+        z_q = z + (z_q - z).detach()
+
+        return z_q, nearest_idx, vq_loss
+
+class VQ_AutoEndcoder(nn.Module):
+    def __init__(self, in_dim, latent_dim, out_dim, hidden_layers, start_neurons, n_codes, commitment):
+        super().__init__()
+
+        self.encoder = build_mlp(in_dim, latent_dim, hidden_layers, start_neurons)
+        self.vq = VectorQuantiser(n_codes, latent_dim, commitment)
+        self.decoder = build_mlp(latent_dim, out_dim, hidden_layers, start_neurons, widen=True)
+
+    def forward(self, x):
+        z = self.encoder(x)
+        z_q, idx, vq_loss = self.vq(z)
+
+        return self.decoder(z_q), idx, vq_loss
