@@ -10,10 +10,11 @@ import awkward as ak
 import logging
 import time
 import matplotlib.pyplot as plt
+import os
 
-from vq_vae import VQ_AutoEndcoder, VectorQuantiser
+from vq_vae import VQ_AutoEndcoder, VectorQuantiser, save_VQAE_model
 from hepsetreg.config import load_config
-from run_classification import EarlyStopping, plot_loss
+from run_classification import EarlyStopping
 
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
@@ -22,6 +23,12 @@ from hepsetreg.datasets.EventDatasetBase import EventDataset, load_arrays, _iden
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
 def train(config):    
+
+    newpath = f"tb_logs/vq_autoencoder/{config["save_title"]}"
+    if not os.path.exists(newpath):
+        os.makedirs(newpath)
+    
+    print(f"Saving to {newpath}")
 
     features = config["features"]
 
@@ -90,6 +97,8 @@ def train(config):
     losses = [] 
     val_losses = []
     times = []
+    
+    best_loss = -1.0
 
     N_epochs = config["max_epochs"] # Number of epochs we iterate over
 
@@ -129,6 +138,14 @@ def train(config):
 
         scheduler.step(val_losses[-1])
 
+        if val_losses[-1] < best_loss:
+            save_VQAE_model(model, config)
+            best_loss = val_losses[-1]
+        
+        elif best_loss < 0:
+            save_VQAE_model(model, config, scaler_Y)
+            best_loss = val_losses[-1]
+
         if (epoch + 1) % 10 == 0: # If epoch number + 1 is divisible by 10, print ... Training
             print(f"Epoch {epoch+1}/{N_epochs} | Epoch Time: {epoch_time:.2f}s | Total Time: {np.sum(times):.2f}s | Epoch val loss: {val_losses[-1]:.4f} | Val loss improvement: {val_losses[-2] - val_losses[-1]}")
 
@@ -138,7 +155,7 @@ def train(config):
             print(f'Final Epoch before early stop [{epoch+1}/{N_epochs}], Training Loss: {losses[-1]:.4f}, Validation Loss: {val_losses[-1]:.4f}')
             break
 
-    plot_loss(losses,val_losses,"vae")
+    plot_loss(losses,val_losses,newpath)
 
     from scipy.stats import iqr
 
@@ -195,8 +212,26 @@ def train(config):
     
     plt.legend()
     plt.tight_layout()
-    plt.savefig(f"plots/per_dimension_scatter_plot.png")
+    plt.savefig(f"{newpath}/per_dimension_scatter_plot.png")
     plt.show()
+
+def plot_loss(train_loss, val_loss, save_path):
+
+    train_loss = [t.detach().cpu().item() if hasattr(t, 'cpu') else t for t in train_loss]
+    val_loss = [t.detach().cpu().item() if hasattr(t, 'cpu') else t for t in val_loss]
+
+    plt.figure(figsize=(6.4, 4.8), dpi=100.0,)
+
+    plt.plot(train_loss, label='Train Loss')
+    plt.plot(val_loss, label='Validation Loss')
+    plt.xlabel('Epoch')
+    plt.ylabel('Loss')
+    plt.title('Training and Validation Loss')
+    plt.legend()
+
+    plt.savefig(f"{save_path}/loss_plot.png")
+
+    plt.close()
 
 if __name__ == "__main__":
     if "--train" in sys.argv:

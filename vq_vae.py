@@ -1,6 +1,10 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import os
+import joblib
+
+from pathlib import Path
 
 def build_mlp(in_dim, out_dim, hidden_layers, start_neurons, widen=False):
     layers = []
@@ -73,3 +77,59 @@ class VQ_AutoEndcoder(nn.Module):
         z_q, idx, vq_loss = self.vq(z)
 
         return self.decoder(z_q), idx, vq_loss
+
+    def decode(self, z_q):
+        return self.decoder(z_q)
+
+
+def save_VQAE_model(model, config, scaler=None, load_scaler = False):
+    config_dict = {
+        "in_dim": len(config["features"]["target"]), 
+        "latent_dim": config["latent_dim"],
+        "out_dim": len(config["features"]["target"]), 
+        "hidden_layers": config["hidden_layers"], 
+        "start_neurons": config["start_neurons"], 
+        "n_codes": config["n_codes"], 
+        "commitment": config["codebook_commitment"]
+    }
+    model_dict = {
+        "encoder_state_dict": model.encoder.state_dict(),
+        "decoder_state_dict": model.decoder.state_dict(),
+        "vq_state_dict": model.vq.state_dict()
+    }
+
+    model_dir = Path("tb_logs") / "vq_autoencoder" / config["save_title"] / "model"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    
+    torch.save(model_dict,f"{model_dir}/model_dict.pt")
+    torch.save(config_dict,f"{model_dir}/config_dict.pt")
+    if scaler is not None:
+        joblib.dump(scaler, model_dir / "scaler.joblib")
+
+def load_VQAE_model(save_title):
+    model_dir = Path("tb_logs") / "vq_autoencoder" / save_title / "model"
+
+    config_dict = torch.load(f"{model_dir}/config_dict.pt", map_location="cpu", weights_only=False)
+    model = VQ_AutoEndcoder(
+        config_dict["in_dim"], config_dict["latent_dim"],
+        config_dict["out_dim"], config_dict["hidden_layers"],
+        config_dict["start_neurons"], config_dict["n_codes"],
+        config_dict["commitment"]
+        )
+    
+    model_dict = torch.load(f"{model_dir}/model_dict.pt", map_location="cpu", weights_only=True)
+
+    model.encoder.load_state_dict(model_dict["encoder_state_dict"])
+    model.decoder.load_state_dict(model_dict["decoder_state_dict"])
+    model.vq.load_state_dict(model_dict["vq_state_dict"])
+
+    model.eval()
+
+    scaler = None
+    scaler_path = model_dir / "scaler.joblib"
+    if load_scaler and scaler_path.exists():
+        scaler = joblib.load(scaler_path)
+        return model, scaler
+
+    return model
+

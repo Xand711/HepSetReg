@@ -12,6 +12,8 @@ features:
 
 train:
   # data -- setup_bsc downloads these, so training runs out of the box.
+  save_title: 500_codes
+  load_title: test
   train_path: datasets/ttbar-2L_train_051026.parquet
   val_path: datasets/ttbar-2L_val_051026.parquet
   test_path: datasets/ttbar-2L_test_051026.parquet
@@ -20,7 +22,7 @@ train:
   latent_dim: 5
   hidden_layers: 3
   start_neurons: 128
-  n_codes: 1000
+  n_codes: 500
   codebook_commitment: 0.25
   # training
   max_epochs: 1000
