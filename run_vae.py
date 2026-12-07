@@ -12,7 +12,7 @@ import time
 import matplotlib.pyplot as plt
 import os
 
-from vq_vae import VQ_AutoEndcoder, VectorQuantiser, save_VQAE_model
+from vq_vae import VQ_AutoEncoder, VectorQuantiser, save_VQAE_model, load_VQAE_model
 from hepsetreg.config import load_config
 from run_classification import EarlyStopping
 
@@ -31,7 +31,6 @@ def train(config):
     print(f"Saving to {newpath}")
 
     features = config["features"]
-
 
     # |------------------------------------Create training loader------------------------------------|
 
@@ -76,7 +75,7 @@ def train(config):
     train_loader = DataLoader(train_y_scaled,batch_size=config["batch_size"], shuffle=True)
     val_loader = DataLoader(val_y_scaled,batch_size=config["batch_size"], shuffle=False)
 
-    model = VQ_AutoEndcoder(
+    model = VQ_AutoEncoder(
         len(features["target"]), config["latent_dim"],
         len(features["target"]), config["hidden_layers"], 
         config["start_neurons"], config["n_codes"], config["codebook_commitment"]).to(device)
@@ -161,7 +160,8 @@ def train(config):
 
     target_names = features['target']
 
-    model.eval()
+    model = load_VQAE_model(config["load_title"], device=device)
+
     with torch.no_grad():
         reco, _, _ = model(test_y_scaled.to(device))
     pred_all = scaler_Y.inverse_transform(reco.detach().cpu().numpy())

@@ -64,7 +64,13 @@ class VectorQuantiser(nn.Module):
 
         return z_q, nearest_idx, vq_loss
 
-class VQ_AutoEndcoder(nn.Module):
+    def quantise(self, z): # Used to return only codebook index when training classifier
+        dist_matrix = torch.cdist(z, self.codebook.weight)
+        nearest_idx = torch.argmin(dist_matrix, dim=1)
+
+        return nearest_idx
+
+class VQ_AutoEncoder(nn.Module):
     def __init__(self, in_dim, latent_dim, out_dim, hidden_layers, start_neurons, n_codes, commitment):
         super().__init__()
 
@@ -78,9 +84,16 @@ class VQ_AutoEndcoder(nn.Module):
 
         return self.decoder(z_q), idx, vq_loss
 
+    def quantise(self, x):
+        z = self.encoder(x)
+
+        return self.vq.quantise(z)
+
     def decode(self, z_q):
         return self.decoder(z_q)
 
+    def get_codebook(self):
+        return self.vq.codebook
 
 def save_VQAE_model(model, config, scaler=None, load_scaler = False):
     config_dict = {
@@ -106,16 +119,22 @@ def save_VQAE_model(model, config, scaler=None, load_scaler = False):
     if scaler is not None:
         joblib.dump(scaler, model_dir / "scaler.joblib")
 
-def load_VQAE_model(save_title):
+def load_config_dict(save_title):
+    model_dir = Path("tb_logs") / "vq_autoencoder" / save_title / "model"
+    config_dict = torch.load(f"{model_dir}/config_dict.pt", map_location="cpu", weights_only=False)
+
+    return config_dict
+
+def load_VQAE_model(save_title, device="cpu", load_scaler=False):
     model_dir = Path("tb_logs") / "vq_autoencoder" / save_title / "model"
 
     config_dict = torch.load(f"{model_dir}/config_dict.pt", map_location="cpu", weights_only=False)
-    model = VQ_AutoEndcoder(
+    model = VQ_AutoEncoder(
         config_dict["in_dim"], config_dict["latent_dim"],
         config_dict["out_dim"], config_dict["hidden_layers"],
         config_dict["start_neurons"], config_dict["n_codes"],
         config_dict["commitment"]
-        )
+        ).to(device)
     
     model_dict = torch.load(f"{model_dir}/model_dict.pt", map_location="cpu", weights_only=True)
 
@@ -132,4 +151,3 @@ def load_VQAE_model(save_title):
         return model, scaler
 
     return model
-
