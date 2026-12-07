@@ -173,7 +173,7 @@ def train(config):
         n_global_features=len(features["global"]),
         n_jet_features=len(features["jet"]),
         n_lepton_features=len(features["lepton"]),
-        d_model=64, nhead=4, num_layers=2,
+        d_model=config["d_model"], nhead=config["nhead"], num_layers=config["num_layers"],
     )
     head = ClassifierHead(d_model=64, output_dim=config["bins"])
     model = EventClassifier(backbone, head).to(device)  # batch is already on `device` (dataset.to() above)
