@@ -263,7 +263,7 @@ def train(config):
     
     plt.legend()
     plt.tight_layout()
-    plt.savefig(f"{newpath}/latent_class.png")
+    plt.savefig(f"{newpath}/per_dimension_scatter_plot.png")
     plt.show()
     
 def plot_loss(train_loss, val_loss, save_path):
@@ -280,7 +280,7 @@ def plot_loss(train_loss, val_loss, save_path):
     plt.title('Training and Validation Loss')
     plt.legend()
 
-    plt.savefig(f"{save_path}/per_dimension_scatter_plot.png")
+    plt.savefig(f"{save_path}/loss.png")
 
     plt.close()
 

@@ -37,6 +37,9 @@ class AutoEncoder(nn.Module):
         return reco, z
 
 class VectorQuantiser(nn.Module):
+    '''
+    Holds the latent codebook, snaps latent codes to the closest codebook entry
+    '''
     def __init__(self, n_codes, latent_dim, beta):
         super().__init__()
         self.n_codes = n_codes
@@ -69,6 +72,78 @@ class VectorQuantiser(nn.Module):
         nearest_idx = torch.argmin(dist_matrix, dim=1)
 
         return nearest_idx
+
+class CodebookMonitor(nn.Module):
+    def __init__(self, codebook: nn.Embedding, optimiser, min_counts=1):
+        super().__init__()
+        self.codebook = codebook
+        self.optimiser = optimiser
+        self.min_counts = min_counts
+
+        self.num_codes = codebook.num_embeddings
+
+        self.register_buffer(
+            "code_counts", torch.zeros(self.num_codes, dtype=torch.long), persistent=False
+        )
+        self.register_buffer(
+            "live_mask", torch.zeros(self.num_codes, dtype=torch.bool), persistent=False
+        )
+        self.codebook_usage = 0.0
+        self.n_dead = 0
+
+    def forward(self, idx):
+        with torch.no_grad():
+            flat_idx = idx.reshape(-1).to(device=self.code_counts.device, dtype=torch.long)
+
+            if flat_idx.numel() > 0:
+                add_idx, counts = torch.unique(flat_idx, return_counts=True)
+                self.code_counts.index_add_(0, add_idx, counts)
+
+            self.live_mask = self.code_counts >= self.min_counts
+            self.codebook_usage = self.live_mask.float().mean()
+
+    def reset_counts(self):
+        self.code_counts.zero_()
+        self.live_mask.fill_(False)
+        self.codebook_usage = 0.0
+        self.n_dead = 0
+
+    def revive_codes(self, candidate_z, noise_std=1e-3):
+        with torch.no_grad():
+            dead_indices = torch.nonzero(~self.live_mask, as_tuple=False).squeeze(-1)
+            self.n_dead = dead_indices.numel()
+
+            if self.n_dead == 0:
+                return 0
+
+            device = self.codebook.weight.device
+            dtype = self.codebook.weight.dtype
+
+            if candidate_z is not None and candidate_z.numel() > 0:
+                pool = candidate_z.reshape(-1, self.codebook.embedding_dim).to(
+                    device=device, dtype=dtype
+                )
+                n_pool = pool.size(0)
+                if n_pool < self.n_dead:
+                    sample_idx = torch.randint(0, n_pool, (self.n_dead,), device=device)
+                else:
+                    sample_idx = torch.randperm(n_pool, device=device)[:self.n_dead]
+                new_vectors = pool[sample_idx]
+                if noise_std > 0:
+                    new_vectors = new_vectors + noise_std * torch.randn_like(new_vectors)
+            else:
+                scale = 1.0 / self.num_codes
+                new_vectors = torch.empty(
+                    (self.n_dead, self.codebook.embedding_dim), device=device, dtype=dtype
+                ).uniform_(-scale, scale)
+
+            self.codebook.weight.data[dead_indices] = new_vectors
+
+            if self.optimiser is not None and self.codebook.weight in self.optimiser.state:
+                state = self.optimiser.state[self.codebook.weight]
+                for key in ("exp_avg", "exp_avg_sq"):
+                    if key in state:
+                        state[key][dead_indices] = 0.0
 
 class VQ_AutoEncoder(nn.Module):
     def __init__(self, in_dim, latent_dim, out_dim, hidden_layers, start_neurons, n_codes, commitment):
