@@ -50,7 +50,7 @@ class VectorQuantiser(nn.Module):
         self.codebook.weight.data.uniform_(-1.0 / self.n_codes, 1.0 / self.n_codes)
 
     def forward(self, z):
-        # Find the nearest
+        # Find the nearest code
         dist_matrix = torch.cdist(z, self.codebook.weight)
         nearest_idx = torch.argmin(dist_matrix, dim=1)
 
@@ -72,6 +72,75 @@ class VectorQuantiser(nn.Module):
         nearest_idx = torch.argmin(dist_matrix, dim=1)
 
         return nearest_idx
+
+def load_config_dict(save_title):
+    model_dir = Path("tb_logs") / "vq_autoencoder" / save_title / "model"
+    config_dict = torch.load(f"{model_dir}/config_dict.pt", map_location="cpu", weights_only=False)
+
+    return config_dict
+
+class ResidualVectorQuantiser(nn.Module):
+    def __init__(self, n_residuals, n_codes, latent_dim, beta):
+        super().__init__()
+        self.n_codes = n_codes
+        self.latent_dim = latent_dim
+        self.beta = beta
+
+        self.n_residuals = n_residuals
+
+        self.codebooks = nn.ModuleList()
+        for _ in range(self.n_residuals):
+            codebook = nn.Embedding(self.n_codes, self.latent_dim)
+            codebook.weight.data.uniform_(-1.0 / self.n_codes, 1.0 / self.n_codes)
+            self.codebooks.append(codebook)
+            
+    def quantise_residual(self, z, i):
+        # Find the nearest code
+        dist_matrix = torch.cdist(z, self.codebooks[i].weight)
+        nearest_idx = torch.argmin(dist_matrix, dim=1)
+
+        # Closest codebook entry lookup
+        z_q = self.codebooks[i](nearest_idx)
+
+        # Calculate residual
+        r = z - z_q
+
+        return nearest_idx, z_q, r
+
+    def forward(self, z):
+        batch_size = z.shape[0]
+        indices = torch.zeros(
+            (batch_size, self.n_residuals), dtype=torch.long)
+        z_q = torch.zeros_like(z)
+
+        residual = z
+        for i in range(self.n_residuals):
+            nearest_idx, code, residual = self.quantise_residual(residual, i)
+            indices[:, i] = nearest_idx
+            z_q += code
+
+        # Compute vq loss
+        codebook_loss = F.mse_loss(z_q,z.detach())
+        commitment_loss = self.beta * F.mse_loss(z,z_q.detach())
+        vq_loss = codebook_loss + commitment_loss
+        
+        # Straight through estimation
+        z_q = z + (z_q - z).detach()
+
+        return z_q, indices, vq_loss
+
+    def quantise(self, z):
+        batch_size = z.shape[0]
+        indices = torch.zeros(
+            (batch_size, self.n_residuals), dtype=torch.long, device=z.device
+        )
+
+        residual = z
+        for i in range(self.n_residuals):
+            nearest_idx, _, residual = self.quantise_residual(residual, i)
+            indices[:, i] = nearest_idx
+
+        return indices
 
 class CodebookMonitor(nn.Module):
     def __init__(self, codebook: nn.Embedding, optimiser, min_counts=1):
@@ -170,6 +239,56 @@ class VQ_AutoEncoder(nn.Module):
     def get_codebook(self):
         return self.vq.codebook
 
+class RVQ_AutoEncoder(nn.Module):
+    def __init__(self, in_dim, latent_dim, out_dim, hidden_layers, start_neurons, n_codes, n_residuals, commitment):
+        super().__init__()
+
+        self.encoder = build_mlp(in_dim, latent_dim, hidden_layers, start_neurons)
+        self.rvq = ResidualVectorQuantiser(n_residuals, n_codes, latent_dim, commitment)
+        self.decoder = build_mlp(latent_dim, out_dim, hidden_layers, start_neurons, widen=True)
+
+    def forward(self, x):
+        z = self.encoder(x)
+        z_q, idx, vq_loss = self.rvq(z)
+
+        return self.decoder(z_q), idx, vq_loss
+
+    def quantise(self, x):
+        z = self.encoder(x)
+
+        return self.rvq.quantise(z)
+
+    def decode(self, z_q):
+        return self.decoder(z_q)
+
+    def get_codebooks(self):
+        return self.rvq.codebooks
+
+def save_RVQAE_model(model, config, scaler=None, load_scaler = False):
+    config_dict = {
+        "in_dim": len(config["features"]["target"]), 
+        "latent_dim": config["latent_dim"],
+        "out_dim": len(config["features"]["target"]), 
+        "hidden_layers": config["hidden_layers"], 
+        "start_neurons": config["start_neurons"], 
+        "n_codes": config["n_codes"], 
+        "commitment": config["codebook_commitment"],
+        "n_residuals": config["n_residuals"]
+    }
+    model_dict = {
+        "encoder_state_dict": model.encoder.state_dict(),
+        "decoder_state_dict": model.decoder.state_dict(),
+        "vq_state_dict": model.rvq.state_dict()
+    }
+
+    model_dir = Path("tb_logs") / "rvq_autoencoder" / config["save_title"] / "model"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    
+    torch.save(model_dict,f"{model_dir}/model_dict.pt")
+    torch.save(config_dict,f"{model_dir}/config_dict.pt")
+    if scaler is not None:
+        joblib.dump(scaler, model_dir / "scaler.joblib")
+
 def save_VQAE_model(model, config, scaler=None, load_scaler = False):
     config_dict = {
         "in_dim": len(config["features"]["target"]), 
@@ -194,11 +313,32 @@ def save_VQAE_model(model, config, scaler=None, load_scaler = False):
     if scaler is not None:
         joblib.dump(scaler, model_dir / "scaler.joblib")
 
-def load_config_dict(save_title):
-    model_dir = Path("tb_logs") / "vq_autoencoder" / save_title / "model"
-    config_dict = torch.load(f"{model_dir}/config_dict.pt", map_location="cpu", weights_only=False)
+def load_RVQAE_model(save_title, device="cpu", load_scaler=False):
+    model_dir = Path("tb_logs") / "rvq_autoencoder" / save_title / "model"
 
-    return config_dict
+    config_dict = torch.load(f"{model_dir}/config_dict.pt", map_location="cpu", weights_only=False)
+    model = RVQ_AutoEncoder(
+        config_dict["in_dim"], config_dict["latent_dim"],
+        config_dict["out_dim"], config_dict["hidden_layers"],
+        config_dict["start_neurons"], config_dict["n_codes"],
+        config_dict["n_residuals"], config_dict["commitment"]
+        ).to(device)
+    
+    model_dict = torch.load(f"{model_dir}/model_dict.pt", map_location="cpu", weights_only=True)
+
+    model.encoder.load_state_dict(model_dict["encoder_state_dict"])
+    model.decoder.load_state_dict(model_dict["decoder_state_dict"])
+    model.rvq.load_state_dict(model_dict["vq_state_dict"])
+
+    model.eval()
+
+    scaler = None
+    scaler_path = model_dir / "scaler.joblib"
+    if load_scaler and scaler_path.exists():
+        scaler = joblib.load(scaler_path)
+        return model, scaler
+
+    return model
 
 def load_VQAE_model(save_title, device="cpu", load_scaler=False):
     model_dir = Path("tb_logs") / "vq_autoencoder" / save_title / "model"

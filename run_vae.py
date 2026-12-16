@@ -12,7 +12,7 @@ import time
 import matplotlib.pyplot as plt
 import os
 
-from vq_vae import VQ_AutoEncoder, VectorQuantiser, save_VQAE_model, load_VQAE_model, CodebookMonitor
+from vq_vae import RVQ_AutoEncoder, ResidualVectorQuantiser, save_RVQAE_model, load_RVQAE_model
 from hepsetreg.config import load_config
 from run_classification import EarlyStopping
 
@@ -24,7 +24,7 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 
 def train(config):    
 
-    newpath = f"tb_logs/vq_autoencoder/{config["save_title"]}"
+    newpath = f"tb_logs/rvq_autoencoder/{config["save_title"]}"
     if not os.path.exists(newpath):
         os.makedirs(newpath)
     
@@ -75,21 +75,16 @@ def train(config):
     train_loader = DataLoader(train_y_scaled,batch_size=config["batch_size"], shuffle=True)
     val_loader = DataLoader(val_y_scaled,batch_size=config["batch_size"], shuffle=False)
 
-    model = VQ_AutoEncoder(
+    model = RVQ_AutoEncoder(
         len(features["target"]), config["latent_dim"],
         len(features["target"]), config["hidden_layers"], 
-        config["start_neurons"], config["n_codes"], config["codebook_commitment"]).to(device)
+        config["start_neurons"], config["n_codes"], config["n_residuals"], 
+        config["codebook_commitment"]).to(device)
 
     mse_loss = nn.MSELoss()
 
     learning_rate = config["learning_rate"]
     optimiser = torch.optim.AdamW(model.parameters(), lr=learning_rate)
-
-    Monitor = CodebookMonitor(
-        model.vq.codebook, 
-        optimiser,
-        min_counts=config["min_code_counts"]
-    )
 
     from torch.optim.lr_scheduler import ReduceLROnPlateau
     scheduler = ReduceLROnPlateau(optimiser, mode='min', factor=0.5, patience=10)
@@ -116,17 +111,12 @@ def train(config):
         model.train()
         epoch_train_loss = 0.0
 
-        Monitor.reset_counts()
-        latent_pool = []
         revive = False
 
         for batch in train_loader:
-            z = model.encoder(batch)
-            z_q, idx, vq_loss = model.vq(z)
-            reco = model.decoder(z_q)
+            reco, idx, vq_loss = model(batch)
 
             reco_loss = mse_loss(reco, batch)
-
             total_loss = reco_loss + vq_loss
 
             optimiser.zero_grad()
@@ -134,10 +124,6 @@ def train(config):
             optimiser.step()
             
             epoch_train_loss += total_loss.item()
-            Monitor(idx)
-
-            if sum(t.size(0) for t in latent_pool) < 50_000:
-                latent_pool.append(z.detach())
             
         losses.append(epoch_train_loss / len(train_loader))
 
@@ -151,10 +137,6 @@ def train(config):
                 epoch_val_loss += reco_loss.item() + vq_loss
             
         val_losses.append(epoch_val_loss / len(val_loader))
-
-        if Monitor.codebook_usage < min_codebook_usage:
-            revive = True
-            Monitor.revive_codes(torch.cat(latent_pool, dim=0))
         
         epoch_time = time.time() - start_time
         times.append(epoch_time)
@@ -162,19 +144,15 @@ def train(config):
         scheduler.step(val_losses[-1])
 
         if val_losses[-1] < best_loss:
-            save_VQAE_model(model, config)
+            save_RVQAE_model(model, config)
             best_loss = val_losses[-1]
         
         elif best_loss < 0:
-            save_VQAE_model(model, config, scaler_Y)
+            save_RVQAE_model(model, config, scaler_Y)
             best_loss = val_losses[-1]
 
         if (epoch + 1) % print_freq == 0: 
             print(f"Epoch {epoch+1}/{N_epochs} | Epoch Time: {epoch_time:.2f}s | Total Time: {np.sum(times):.2f}s | Epoch val loss: {val_losses[-1]:.4f} | Val loss improvement: {val_losses[-2] - val_losses[-1]}")
-            print(f"Codebook utilisation: {Monitor.codebook_usage:.4f}")
-            print("="*60)
-        if revive:
-            print(f"Epoch {epoch+1} | {Monitor.n_dead} codes revived")
             print("="*60)
 
         early_stopping(val_losses[-1])
@@ -189,7 +167,7 @@ def train(config):
 
     target_names = features['target']
 
-    model = load_VQAE_model(config["save_title"], device=device)
+    model = load_RVQAE_model(config["save_title"], device=device)
 
     with torch.no_grad():
         reco, _, _ = model(test_y_scaled.to(device))
